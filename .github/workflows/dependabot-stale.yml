@@ -1,93 +1,18 @@
 name: dependabot-stale
 
-# Opens ONE issue when a Dependabot PR has been open too long, whatever the reason: a red
-# pr-smoke, a failed or skipped auto-merge run, or a routine update nobody has looked at.
-#
-# It matters most for the base image. Dependabot matches docker PRs on the tag, not the digest, so
-# while one is open it proposes no newer digest, and every scheduled run stays green meanwhile
-# (#29 blocked the base for two weeks). It never merges, closes or comments on a PR.
-
 on:
   schedule:
-    # Daily, after release-soaked's 13:30 (dependabot-auto-merge.yml).
+    # Daily, after dependabot-auto-merge's 13:30.
     - cron: '10 15 * * *'
   workflow_dispatch:
 
-permissions:
-  issues: write
-  pull-requests: read
+permissions: {}
 
 jobs:
-  watch:
-    runs-on: ubuntu-latest
-    # Two overlapping runs could each open an issue.
-    concurrency: dependabot-stale
-    steps:
-      - name: Report Dependabot PRs that have been open too long
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          # Above SOAK_DAYS (3) plus a day of schedule lag, so a normal soak never trips it: from
-          # 2026-10-24 to 2026-12-22 soaked PRs merged 3.3 to 4.0 days after opening. The fifth day
-          # is margin. Below 7, so a stuck base PR is reported before Dependabot's next weekly run.
-          STALE_DAYS: 5
-          TITLE: Dependabot pull requests have been open too long
-        run: |
-          set -euo pipefail
-          cutoff=$(( $(date -u +%s) - STALE_DAYS * 86400 ))
-
-          # Numbers and dates only: PR titles are not copied into the issue.
-          stale="$(gh api "repos/${GH_REPO}/pulls?state=open&per_page=100" \
-                     | jq -r --argjson cutoff "$cutoff" \
-                         '.[] | select(.user.login == "dependabot[bot]" and (.created_at | fromdate) < $cutoff)
-                          | "- #\(.number) (opened \(.created_at[:10]))"')"
-
-          # The newest issue this workflow opened, in any state. Its list of PRs is the only memory
-          # there is: a PR on it has been reported. So closing the issue by hand silences the PRs on
-          # it, and a PR that is not on it is still reported.
-          issue="$(gh api "repos/${GH_REPO}/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" \
-                     | jq -c '[.[] | select(.title == env.TITLE and .pull_request == null)] | first // {}')"
-          number="$(jq -r '.number // empty' <<< "$issue")"
-          state="$(jq -r '.state // empty' <<< "$issue")"
-          listed="$(jq -r '.body // empty' <<< "$issue" | tr -d '\r' | { grep -E '^- #[0-9]+ \(opened ' || true; })"
-
-          if [[ -z "$stale" ]]; then
-            echo "No Dependabot PR has been open longer than ${STALE_DAYS} days."
-            if [[ "$state" == open ]]; then
-              gh api -X PATCH "repos/${GH_REPO}/issues/${number}" -f state=closed -f state_reason=completed --silent
-              echo "::notice::closed #${number}: nothing on it is waiting any more"
-            fi
-            exit 0
-          fi
-
-          new="$(grep -vxF -f <(printf '%s\n' "${listed:-none}") <<< "$stale" || true)"
-
-          body="Open longer than ${STALE_DAYS} days:
-
-          ${stale}
-
-          A base-image PR (\`dependabot/docker/...\`) normally merges by itself after about 3 to 4 days, and while it is open Dependabot proposes no newer base image. Check its \`pr-smoke\` result and the latest \`dependabot-auto-merge\` run, then fix, merge or close it. \`@dependabot rebase\` re-runs its checks against current main and restarts the soak.
-
-          Routine GitHub Actions updates are never auto-merged: review them, then merge or close.
-
-          This issue closes itself once none are left. If you close it by hand, the PRs listed here are not reported again.
-
-          _Opened by the dependabot-stale workflow._"
-
-          if [[ "$state" == open ]]; then
-            if [[ "$stale" == "$listed" ]]; then echo "#${number} is up to date"; exit 0; fi
-            # Editing the body notifies nobody, so a newly stale PR also gets a comment. Comment
-            # first: if it fails, the PR is still off the list and the next run tries again.
-            if [[ -n "$new" ]]; then
-              gh api "repos/${GH_REPO}/issues/${number}/comments" -f body="Now also open longer than ${STALE_DAYS} days:
-
-          ${new}" --silent
-            fi
-            gh api -X PATCH "repos/${GH_REPO}/issues/${number}" -f body="$body" --silent
-            echo "::notice::updated #${number}"
-          elif [[ -n "$new" ]]; then
-            url="$(gh api "repos/${GH_REPO}/issues" -f title="$TITLE" -f body="$body" --jq .html_url)"
-            echo "::notice::opened ${url}"
-          else
-            echo "Every stale PR was already reported in #${number}, which was closed."
-          fi
+  dependabot:
+    permissions:
+      issues: write
+      pull-requests: read
+    uses: cookiesncache/docker-workflows/.github/workflows/dependabot-stale.yml@main
+    with:
+      stale-days: 5

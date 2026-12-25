@@ -1,8 +1,9 @@
 version: 2
 updates:
   # The four actions in build.yml / ci.yml run with a GHCR push credential in scope, so
-  # they are pinned to commit SHAs, and so is fetch-metadata in dependabot-auto-merge.yml, which
-  # runs with a write token. Dependabot is what keeps those pins from rotting.
+  # they are pinned to commit SHAs. Dependabot is what keeps those pins from rotting. The two
+  # dependabot-*.yml workflows follow cookiesncache/docker-workflows@main instead, on purpose:
+  # fetch-metadata is pinned, updated and reviewed there.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
@@ -25,8 +26,9 @@ updates:
   # verified registry publication date source for ghcr.io; skipping cooldown". The fix for
   # dependabot-core #16114 covers Docker Hub only:
   # https://github.com/dependabot/dependabot-core/issues/16114
-  # The delay these PRs actually get is the soak in release-soaked
-  # (workflows/dependabot-auto-merge.yml), whose ceiling assumes this weekly interval.
+  # The delay these PRs actually get is docker-soak-days in workflows/dependabot-auto-merge.yml,
+  # whose ceiling assumes this weekly interval. How it works is explained in the release-soaked job:
+  # https://github.com/cookiesncache/docker-workflows/blob/main/.github/workflows/dependabot-auto-merge.yml
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
@@ -51,7 +53,7 @@ updates:
     #     publication date source for ghcr.io; skipping cooldown", and each PR carries a
     #     "Cooldown could not be applied" banner. If GHCR support lands, a 3-day cooldown starts to
     #     apply with or without this block, as it is Dependabot's default; the block only fixes the
-    #     number. It would then stack on the soak: see release-soaked.
+    #     number. It would then stack on the soak: see release-soaked, linked above.
     #   - Docker PRs are keyed by TAG, not digest: "Pull request #29 already exists for
     #     linuxserver/baseimage-ubuntu with latest version noble". One open PR therefore blocks
     #     every later digest for that tag, so a red base-bump PR freezes the base outright. Fix

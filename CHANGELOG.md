@@ -166,8 +166,8 @@ listening on loopback only. That path previously had no coverage, which is how t
   `curl https://deb.nodesource.com/... | bash -`, removing a third-party script executed as root at
   build time — and guaranteeing the runtime matches the ABI the bundled native modules were built
   against.
-- All GitHub Actions are pinned to commit SHAs; Dependabot keeps the pins current and security
-  updates auto-merge behind a required smoke-test check.
+- All third-party GitHub Actions are pinned to commit SHAs. Dependabot keeps the pins current, and
+  every update to them waits for a review.
 
 ### Fixed
 

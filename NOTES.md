@@ -155,7 +155,9 @@ eight named packages. Base libraries such as libc6 and libpam are therefore refr
 through the Dependabot digest bump, which is why a stalled base PR is urgent rather than cosmetic:
 see the comment in `.github/dependabot.yml` for how one red PR freezes the pin. If a Dependabot PR is
 still open after 5 days (3 of soak, up to 1 of schedule lag, 1 spare), `dependabot-stale.yml` opens an
-issue about it.
+issue about it. The soak and the alert are shared workflows from
+[docker-workflows](https://github.com/cookiesncache/docker-workflows); only their settings and
+schedules are in this repo.
 
 ## The publish gate
 
