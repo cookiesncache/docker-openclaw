@@ -1,14 +1,14 @@
 version: 2
 updates:
   # The four actions in build.yml / ci.yml run with a GHCR push credential in scope, so
-  # they are pinned to commit SHAs. Dependabot is what keeps those pins from rotting.
+  # they are pinned to commit SHAs, and so is fetch-metadata in dependabot-auto-merge.yml, which
+  # runs with a write token. Dependabot is what keeps those pins from rotting.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
-    # Deliberate, not a restatement of a default: Dependabot has NO default cooldown - omit the
-    # block and updates arrive immediately. Cooldown applies to version updates only; security
-    # updates are exempt by design, which is what makes auto-merging them safe.
+    # Three days is also Dependabot's default now; it is spelled out so that a change of default
+    # cannot move it. Cooldown applies to version updates only; security updates are exempt.
     #
     # Three days, and no more, because SHA pinning is the real defence here and cooldown is only
     # backup. The tj-actions/changed-files compromise (CVE-2025-30066) ran ~15 hours before
@@ -22,9 +22,11 @@ updates:
   # security metadata attached - never as security updates.
   #
   # Dependabot does not apply the cooldown below to GHCR images: every docker run logs "No
-  # verified registry publication date source for ghcr.io; skipping cooldown". The delay these
-  # PRs actually get is the soak in release-soaked (workflows/dependabot-auto-merge.yml), whose
-  # ceiling assumes this weekly interval.
+  # verified registry publication date source for ghcr.io; skipping cooldown". The fix for
+  # dependabot-core #16114 covers Docker Hub only:
+  # https://github.com/dependabot/dependabot-core/issues/16114
+  # The delay these PRs actually get is the soak in release-soaked
+  # (workflows/dependabot-auto-merge.yml), whose ceiling assumes this weekly interval.
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
@@ -47,10 +49,13 @@ updates:
     # Two things Dependabot's own logs show, as of 2026-10-17:
     #   - This cooldown is currently INERT. Every docker run logs "No verified registry
     #     publication date source for ghcr.io; skipping cooldown", and each PR carries a
-    #     "Cooldown could not be applied" banner. Kept so it applies if GHCR support lands.
+    #     "Cooldown could not be applied" banner. If GHCR support lands, a 3-day cooldown starts to
+    #     apply with or without this block, as it is Dependabot's default; the block only fixes the
+    #     number. It would then stack on the soak: see release-soaked.
     #   - Docker PRs are keyed by TAG, not digest: "Pull request #29 already exists for
     #     linuxserver/baseimage-ubuntu with latest version noble". One open PR therefore blocks
     #     every later digest for that tag, so a red base-bump PR freezes the base outright. Fix
     #     or close a red one promptly; `@dependabot rebase` re-runs its CI against current main.
+    #     workflows/dependabot-stale.yml opens an issue when one has been open too long.
     cooldown:
       default-days: 3

@@ -1,16 +1,27 @@
 name: dependabot-auto-merge
 
-# Every job here runs in the BASE repository context with write permissions: auto-merge and
-# restart-soak on pull_request_target, release-soaked on schedule and workflow_dispatch.
+# pull_request, not pull_request_target: since 2026-12-02 GitHub blocks pull_request_target by
+# default in public repositories, and the run ends in "startup_failure" before any job starts (seen
+# on #45, #47 and #48).
+# https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/
 #
-# There is deliberately no actions/checkout here, and no build step. Checking out and
-# executing pull-request code in this context is a known privilege-escalation pattern,
-# and this repository publishes container images that other people install. API calls
-# only, plus one anonymous registry lookup in release-soaked; the PR's diff is read there
-# as data and never executed. The PR's code is validated by ci.yml, which runs in the
-# untrusted PR context with a read-only token, and is a required status check on main.
+# On pull_request, a run that Dependabot triggers gets a read-only GITHUB_TOKEN by default, which
+# the `permissions` key below raises, and it reads secrets from the DEPENDABOT store only:
+# https://docs.github.com/en/code-security/dependabot/troubleshooting-dependabot/troubleshooting-dependabot-on-github-actions
+# release-soaked runs on schedule and workflow_dispatch, from main, and needs no secret of ours.
+#
+# There is deliberately no actions/checkout here, and no build step: these jobs hold a write
+# token, and this repository publishes container images that other people install. API calls
+# only, plus one anonymous registry lookup in release-soaked; the PR's diff is read there as data
+# and never executed. The PR's code is validated by ci.yml, with a read-only token, and that is a
+# required status check on main.
+#
+# One consequence of pull_request: this file comes from the PR's merge commit, so a Dependabot PR
+# that bumps fetch-metadata runs the NEW version here, with this token, before anyone has reviewed
+# it. The github-actions cooldown in dependabot.yml is what stands in front of that, and security
+# updates skip it.
 on:
-  pull_request_target:
+  pull_request:
   # Dependabot's weekly docker run has opened its PRs on Saturdays at about 12:22 UTC
   # (observed, not configured). 13:30 daily picks a PR up about an hour after its soak
   # ends, and a day later if a run is late or dropped, which GitHub does with schedules.
@@ -25,27 +36,37 @@ permissions:
 
 jobs:
   auto-merge:
-    if: github.event_name == 'pull_request_target' && github.actor == 'dependabot[bot]'
+    # Both checks on purpose. The author check is GitHub's documented one. The actor check skips the
+    # job when a person pushes to a Dependabot branch: fetch-metadata verifies only the PR's FIRST
+    # commit, so it would not notice theirs. It also means this job always reads the Dependabot
+    # secret store, never the Actions one.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
+      # Needs no secret of ours, so a docker PR is recognised even if the token below has expired.
       - name: Fetch Dependabot metadata
         id: meta
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
         with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # Is this a security update? Skipped for docker, which is not a GitHub Advisory Database
+      # ecosystem and so never has an alert to find.
+      - name: Look up the security alert
+        id: alert
+        if: steps.meta.outputs.package-ecosystem != 'docker'
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
           alert-lookup: true
-          # NOT secrets.GITHUB_TOKEN. fetch-metadata's README: "this must be set to a
-          # personal access token (PAT) or an installation access token (App Token) if
-          # you enable alert-lookup" - the alert lookup is a GraphQL vulnerabilityAlerts
-          # query the default token cannot make. With the wrong token this step FAILS
-          # (main.ts routes the API error to core.setFailed), which is the desired loud
-          # failure; it does not silently return empty.
+          # NOT secrets.GITHUB_TOKEN: fetch-metadata's README asks for a PAT or an App token when
+          # alert-lookup is on. If the secret is missing, this step FAILS rather than returning
+          # empty, and the PR waits for a manual merge.
           #
-          # Store this as an *Actions* secret (Settings -> Secrets and variables ->
-          # Actions). Dependabot-triggered runs on pull_request/push read the Dependabot
-          # secret store, but pull_request_target is explicitly NOT one of those events -
-          # it runs in the trusted base context and reads Actions secrets. Verified the
-          # hard way: a Dependabot-store secret created six minutes before these runs was
-          # invisible to them ("github-token is not set!").
+          # Store it as a *Dependabot* secret (Settings -> Secrets and variables -> Dependabot).
+          # An Actions secret of the same name is invisible to these runs.
           # Fine-grained, this repository only, read-only Dependabot alerts + Metadata.
           github-token: ${{ secrets.DEPENDABOT_ALERTS_TOKEN }}
 
@@ -60,22 +81,29 @@ jobs:
       #
       # Everything else is a routine update and waits for a human.
       - name: Enable auto-merge
-        if: steps.meta.outputs.ghsa-id != ''
+        if: steps.alert.outputs.ghsa-id != ''
         run: |
-          echo "::notice::auto-merging ${{ steps.meta.outputs.dependency-names }} (ecosystem=${{ steps.meta.outputs.package-ecosystem }}, ghsa=${{ steps.meta.outputs.ghsa-id }})"
-          gh pr merge --auto --squash "${{ github.event.pull_request.html_url }}"
+          echo "::notice::auto-merging ${DEPS} (ecosystem=${ECOSYSTEM}, ghsa=${GHSA})"
+          gh pr merge --auto --squash "$PR_URL"
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          DEPS: ${{ steps.meta.outputs.dependency-names }}
+          ECOSYSTEM: ${{ steps.meta.outputs.package-ecosystem }}
+          GHSA: ${{ steps.alert.outputs.ghsa-id }}
 
       - name: Hold docker updates for the soak
-        if: steps.meta.outputs.ghsa-id == '' && steps.meta.outputs.package-ecosystem == 'docker'
+        if: steps.meta.outputs.package-ecosystem == 'docker'
         env:
-          NAMES: ${{ steps.meta.outputs.dependency-names }}
-        run: echo "::notice::${NAMES} is a docker update - held; release-soaked enables auto-merge once its commit has soaked."
+          DEPS: ${{ steps.meta.outputs.dependency-names }}
+        run: echo "::notice::${DEPS} is a docker update - held; release-soaked enables auto-merge once its commit has soaked."
 
       - name: Leave routine updates for review
-        if: steps.meta.outputs.ghsa-id == '' && steps.meta.outputs.package-ecosystem != 'docker'
-        run: echo "::notice::${{ steps.meta.outputs.dependency-names }} is a routine ${{ steps.meta.outputs.package-ecosystem }} update - not auto-merging."
+        if: steps.alert.outputs.ghsa-id == '' && steps.meta.outputs.package-ecosystem != 'docker'
+        run: echo "::notice::${DEPS} is a routine ${ECOSYSTEM} update - not auto-merging."
+        env:
+          DEPS: ${{ steps.meta.outputs.dependency-names }}
+          ECOSYSTEM: ${{ steps.meta.outputs.package-ecosystem }}
 
   # A new commit restarts the soak, so auto-merge enabled on an earlier commit - by
   # release-soaked, or by this workflow before the soak existed (#29) - comes off again.
@@ -86,9 +114,19 @@ jobs:
   # Its own job, keyed only on event facts, so it runs whoever pushed and does not depend on
   # fetch-metadata (whose PAT can expire). Turning auto-merge off is the safe direction, which
   # is why trusting the branch name here is fine; nothing here can turn it on.
+  #
+  # Whoever pushes to a branch in this repository, the `permissions` key gives this job the write
+  # token it needs: Dependabot's read-only default is raised, and a person's push is an ordinary
+  # run. Only a PR from a fork cannot be given one, so those are excluded instead of failing here:
+  # GitHub's own rule above covers their pushes, and release-soaked never enables them.
+  #
+  # pull_request does not run while a PR has a merge conflict, but such a PR cannot merge either,
+  # and a rebase that resolves the conflict is a new commit, which does run this. The one gap: a
+  # person pushes a commit that conflicts, and a later change on main resolves it.
   restart-soak:
     if: >-
-      github.event_name == 'pull_request_target' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
       startsWith(github.head_ref, 'dependabot/docker/') &&
       github.event.pull_request.auto_merge != null
     runs-on: ubuntu-latest
@@ -96,9 +134,10 @@ jobs:
       - name: Disable auto-merge until the new commit has soaked
         run: |
           echo "::notice::new commit on a docker PR - disabling auto-merge until it has soaked"
-          gh pr merge --disable-auto "${{ github.event.pull_request.html_url }}"
+          gh pr merge --disable-auto "$PR_URL"
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
 
   # Releases docker PRs - the LSIO base digest pin - once they have soaked.
   #
@@ -106,8 +145,8 @@ jobs:
   # base FROM (checked below, not assumed), and pr-smoke boots the resulting image, so holding
   # them for manual review only delays base security patches without adding real scrutiny.
   #
-  # Why this soak exists when dependabot.yml sets a docker cooldown: that cooldown never runs.
-  # Every Dependabot docker run logs "No verified registry publication date source for ghcr.io;
+  # Why this soak exists when Dependabot has a docker cooldown: on GHCR images it never runs
+  # (dependabot.yml says why). Every Dependabot docker run logs "No verified registry publication date source for ghcr.io;
   # skipping cooldown" (latest checked: 2026-10-17), and base-bump PRs #23-#25, #28 and #29 all
   # carry a "Cooldown could not be applied" banner. Until this job, base bumps auto-merged within
   # minutes of Dependabot opening them, gated only by pr-smoke. The digests were about 3.4 days
@@ -115,7 +154,7 @@ jobs:
   # 02:00 UTC, Dependabot runs on Saturdays near 12:22 - so an off-cycle release the day before
   # a run would have merged about a day old. The soak makes it at least SOAK_DAYS by construction,
   # about 6.5 days on the regular cycle. If the banner ever disappears the two delays stack;
-  # drop one.
+  # drop one. (Deleting the cooldown block would not do it: 3 days is Dependabot's default.)
   #
   # The clock is the PR's head commit: Dependabot writes it after resolving the digest, so its
   # age can only UNDER-state the digest's. Any rebase or recreate writes a new commit and starts
@@ -144,8 +183,11 @@ jobs:
   # each new digest: then every weekly run restarts the clock, and a soak that cannot finish
   # inside one week freezes the pin. (Today it logs "Pull request #29 already exists ... with
   # latest version noble" and leaves the PR alone.) 3, plus a day of lag, is comfortably under.
+  #
+  # dependabot-stale.yml opens an issue when a PR outlasts this; keep its STALE_DAYS above
+  # SOAK_DAYS + 1.
   release-soaked:
-    if: github.event_name != 'pull_request_target'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # A dispatch overlapping the cron would otherwise race it to the same PR.
     concurrency: release-soaked

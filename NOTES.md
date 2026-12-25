@@ -153,7 +153,9 @@ That is the plain Ubuntu archive either way.
 The image never runs `apt-get upgrade`, and the monthly `APT_EPOCH` refresh reinstalls only the
 eight named packages. Base libraries such as libc6 and libpam are therefore refreshed **only**
 through the Dependabot digest bump, which is why a stalled base PR is urgent rather than cosmetic:
-see the comment in `.github/dependabot.yml` for how one red PR freezes the pin.
+see the comment in `.github/dependabot.yml` for how one red PR freezes the pin. If a Dependabot PR is
+still open after 5 days (3 of soak, up to 1 of schedule lag, 1 spare), `dependabot-stale.yml` opens an
+issue about it.
 
 ## The publish gate
 
