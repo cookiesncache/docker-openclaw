@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <!--
   Unraid Community Applications template for the LinuxServer-style OpenClaw image.
-  Deploy: see the "Deploy on Unraid (Community Apps)" section of ../README.md.
+  Deploy: see the "Unraid (Community Applications)" section of ../README.md.
   The <Repository> image must be pullable (push to GHCR) or built locally with the
   exact same tag on the Unraid host before applying this template.
 -->

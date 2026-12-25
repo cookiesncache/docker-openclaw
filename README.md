@@ -32,8 +32,8 @@ This image adopts the LinuxServer permission model: a fixed internal user is rem
 
 ### Unraid (Community Applications)
 
-Search Community Applications for **openclaw** and install. Keep `PUID=99` / `PGID=100` so it matches
-`appdata` ownership, set a gateway token, and map `/config` to `/mnt/user/appdata/openclaw`.
+Search Community Applications for **openclaw** and install the one from **cookiesncache** (other
+OpenClaw templates use different images). Keep `PUID=99` / `PGID=100` so it matches `appdata` ownership, set a gateway token, and map `/config` to `/mnt/user/appdata/openclaw`.
 
 ### docker-compose
 
