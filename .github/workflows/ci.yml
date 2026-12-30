@@ -61,6 +61,7 @@ jobs:
           if [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] &&
              docker buildx imagetools inspect "ghcr.io/openclaw/openclaw@${digest}" >/dev/null; then
             ref="ghcr.io/openclaw/openclaw@${digest}"
+            echo "published=${PUBLISHED}" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::could not resolve the published upstream digest ('${digest}'); smoke-testing against the floating ${ref} instead"
           fi
@@ -78,4 +79,6 @@ jobs:
           docker buildx build --load --build-arg UPSTREAM_REF="$UPSTREAM_REF" -t openclaw:pr .
 
       - name: Smoke test
-        run: bash .github/scripts/smoke.sh openclaw:pr
+        env:
+          PREVIOUS: ${{ steps.upstream.outputs.published }}
+        run: bash .github/scripts/smoke.sh openclaw:pr "$PREVIOUS"

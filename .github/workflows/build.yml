@@ -194,7 +194,11 @@ jobs:
 
       - name: Smoke test the built image
         if: steps.gate.outputs.publish == 'true'
-        run: bash .github/scripts/smoke.sh openclaw:smoke
+        env:
+          # Empty before the first publish. Otherwise the test includes the upgrade that every install
+          # is about to make: from the published image to this one.
+          PREVIOUS: ${{ needs.upstream.outputs.shipped-digest && format('{0}:latest', env.IMAGE) }}
+        run: bash .github/scripts/smoke.sh openclaw:smoke "$PREVIOUS"
 
       - name: Build and push
         if: steps.gate.outputs.publish == 'true'

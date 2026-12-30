@@ -424,6 +424,18 @@ by `abc` — the user OpenClaw runs tools as.
 
 ## Startup Doctor
 
+> **Not in every upstream release.** Newer ones start the gateway directly, and it
+> [migrates supported state by itself](https://docs.openclaw.ai/install/docker#upgrading-container-images).
+> Their `/app/docker-entrypoint.mjs` only resolves the command and `execve()`s it. This image still
+> launches through it, so it follows whichever way the bundled release works. The smoke test asks for
+> Doctor's log line only if the adapter mentions Doctor, and starts the new image on a `/config` that the
+> published image created, which is what an update does on every install. The rest of this section is
+> about releases whose adapter runs Doctor.
+>
+> Not checked with those releases: whether `OPENCLAW_SQLITE_NOCOW=true` still converts *existing*
+> databases at start. If not, it takes a manual `doctor --fix`, as shown under
+> [SQLite NOCOW on btrfs](#sqlite-nocow-on-btrfs).
+
 Upstream separates two jobs. **Doctor** (`openclaw doctor --fix`) owns state repair and schema
 migrations. The **gateway** only *admits* state: if a database schema is older than the gateway
 supports, it logs `uses schema version N; ... run openclaw doctor --fix` and exits. Upstream's

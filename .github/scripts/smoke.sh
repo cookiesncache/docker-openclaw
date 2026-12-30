@@ -2,10 +2,10 @@
 # Boot built images and assert they actually work.
 #
 # Used by build.yml (between build and push, so a broken image never reaches :latest) and by
-# ci.yml (on pull requests). Invoked as `bash .github/scripts/smoke.sh <image-ref>` so it does
-# not depend on the executable bit surviving a Windows checkout.
+# ci.yml (on pull requests). Invoked as `bash .github/scripts/smoke.sh <image-ref> [published-ref]` so
+# it does not depend on the executable bit surviving a Windows checkout.
 #
-# Three containers are booted, in parallel, because they exercise different startup paths:
+# Several containers are booted, in parallel, because they exercise different startup paths:
 #   $NAME     - no Tailscale variables. The historical default: bind mode `lan`.
 #   $NAME_TS  - TAILSCALE_SERVE_PORT set. The Unraid "Use Tailscale + Serve" path, which binds
 #               loopback. This path previously had ZERO coverage, which is exactly how a bind
@@ -13,15 +13,23 @@
 #               that the resolver returned something non-empty, and "127.0.0.1" satisfies that.
 #   $NAME_NC  - OPENCLAW_SQLITE_NOCOW=true. CI's volume is not btrfs, so nothing gets rewritten;
 #               this only proves the opt-in reaches the gateway's PATH.
+#   $NAME_UP  - the upgrade every install goes through: <published-ref> creates a /config, then the new
+#               image starts on it. A fresh volume never shows a missing schema migration. Skipped when
+#               no published image is given (a first publish, a local run).
 set -euo pipefail
 
-IMAGE="${1:?usage: smoke.sh <image-ref>}"
+IMAGE="${1:?usage: smoke.sh <image-ref> [published-ref]}"
+PREVIOUS="${2:-}"
 BASE="smoke-$$"
 NAME="${BASE}-default"
 NAME_TS="${BASE}-tailscale"
 NAME_NC="${BASE}-nocow"
+NAME_UP="${BASE}-upgrade"
 
-cleanup() { docker rm -f "$NAME" "$NAME_TS" "$NAME_NC" >/dev/null 2>&1 || true; }
+cleanup() {
+  docker rm -f "$NAME" "$NAME_TS" "$NAME_NC" "$NAME_UP" >/dev/null 2>&1 || true
+  docker volume rm -f "$NAME_UP" >/dev/null 2>&1 || true
+}
 trap cleanup EXIT
 
 fail=0
@@ -63,6 +71,15 @@ docker run -d --name "$NAME_NC" \
   -e OPENCLAW_GATEWAY_TOKEN="$TOKEN" \
   -e OPENCLAW_SQLITE_NOCOW=true \
   "$IMAGE" >/dev/null
+
+run_on_volume() { # <image>
+  docker run -d --name "$NAME_UP" \
+    -e PUID=1000 -e PGID=1000 \
+    -e OPENCLAW_GATEWAY_TOKEN="$TOKEN" \
+    -v "${NAME_UP}:/config" \
+    "$1" >/dev/null
+}
+[ -z "$PREVIOUS" ] || run_on_volume "$PREVIOUS"
 
 wait_healthy() {
   local c="$1" i
@@ -111,16 +128,19 @@ if [ "$db" != 1 ]; then
   exit 1
 fi
 
-# Startup Doctor. svc-openclaw launches through upstream's docker-entrypoint.mjs, which runs
-# `doctor --fix` before the gateway; that pass is the only thing that advances database schemas
-# after an image update. Without it the gateway still boots fine on a FRESH volume like this one,
-# so healthz alone cannot tell the two apart - only the log can. Losing it shows up weeks later as
-# a user's gateway crash-looping on "uses schema version N; ... run openclaw doctor --fix".
+# Who migrates the databases after an image update. svc-openclaw launches through upstream's
+# docker-entrypoint.mjs. In some releases that adapter runs `doctor --fix` before the gateway, and that
+# pass is then the only thing that advances the schemas; in others it starts the gateway directly, which
+# migrates by itself. If the adapter in this image runs Doctor, its pass has to be in the log. Losing it
+# shows up weeks later as a user's gateway crash-looping on "uses schema version N; ... run openclaw
+# doctor --fix". Either way the upgrade container below is the real test.
 boot_log="$(docker logs "$NAME" 2>&1 || true)"
 if has 'starting gateway WITHOUT startup Doctor' "$boot_log"; then
   bad "upstream's /app/docker-entrypoint.mjs is gone - the gateway started without its startup Doctor pass"
 elif has 'Doctor complete' "$boot_log"; then
   echo "  startup Doctor ran before the gateway"
+elif ! docker exec "$NAME" grep -q doctor /app/docker-entrypoint.mjs; then
+  echo "  upstream's adapter starts the gateway directly, without a Doctor pass"
 else
   bad "no 'Doctor complete' in the container log - svc-openclaw is not running upstream's startup Doctor"
   printf '%s\n' "$boot_log" | tail -40
@@ -296,6 +316,40 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Container 4: the published image's /config, taken over by the new image
+# ---------------------------------------------------------------------------
+list_dbs='
+const { DatabaseSync } = require("node:sqlite");
+const fs = require("fs");
+for (const f of fs.readdirSync("/config/.openclaw", { recursive: true })) {
+  if (!f.endsWith(".sqlite")) continue;
+  const db = new DatabaseSync("/config/.openclaw/" + f, { readOnly: true });
+  console.log(f + " schema " + db.prepare("PRAGMA user_version").get().user_version);
+  db.close();
+}'
+dbs() { docker exec -u abc "$NAME_UP" node -e "$list_dbs" 2>&1 | sed 's/^/    /' || true; }
+
+if [ -n "$PREVIOUS" ]; then
+  echo "== upgrade container =="
+  if wait_healthy "$NAME_UP"; then
+    echo "  the published image created:"; dbs
+    # A clean stop, as Docker does it on an update. Upstream wants the state to have one owner.
+    docker stop -t 30 "$NAME_UP" >/dev/null
+    docker rm "$NAME_UP" >/dev/null
+    run_on_volume "$IMAGE"
+    if wait_healthy "$NAME_UP"; then
+      echo "  the new image runs on that /config:"; dbs
+    else
+      bad "the new image does not start on a /config that the published image created - an update would break every install"
+    fi
+  else
+    bad "the published image ${PREVIOUS} did not start, so the upgrade could not be tested"
+  fi
+else
+  echo "::warning::no published image given - the upgrade of an existing /config is not tested"
+fi
+
+# ---------------------------------------------------------------------------
 # Resolver truth table
 #
 # Invoked as `bash <script>` rather than by its shebang. s6-overlay v3's with-contenv runs
@@ -345,4 +399,4 @@ if [ "$fail" != 0 ]; then
   exit 1
 fi
 
-echo "::notice::smoke test passed (all containers healthy, state DB open, bind=loopback honoured under Tailscale, NOCOW opt-in gated)"
+echo "::notice::smoke test passed (all containers healthy, state DB open, ${PREVIOUS:+upgrade works, }bind=loopback honoured under Tailscale, NOCOW opt-in gated)"

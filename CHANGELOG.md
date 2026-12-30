@@ -123,7 +123,8 @@ listening on loopback only. That path previously had no coverage, which is how t
 - **OpenClaw updates arrive again.** The image takes the newest OpenClaw release that has been out for the
   waiting time. Before, it waited for the *newest* release to get old enough, which rarely happened,
   because OpenClaw often releases daily. **The first image with this change skips over many releases at
-  once**, so read OpenClaw's release notes, and back up `/config` before you pull it.
+  once**, so read OpenClaw's release notes, and back up `/config` before you pull it. CI now starts
+  every new image on a `/config` made by the published one before it ships.
 - **Image tags.** `:latest` and the bare version tag (`:2026.7.1`) still exist and still float. New:
   an immutable per-build tag, `:2026.7.1-1-ls<N>`, following LinuxServer's convention — **this is the
   tag to pin.** It also preserves upstream's build suffix, so `2026.7.1-1` and `2026.7.1-2` no longer
