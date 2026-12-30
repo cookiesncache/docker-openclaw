@@ -24,12 +24,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The advisory version-range parser, checked against the shapes the live GitHub advisory
-      # feed actually contains - suffixed bounds, multi-comparator ranges, missing spaces after
-      # the operator, and the strict `<` boundary that proves npm operators are translated rather
-      # than handed to dpkg (whose `<` silently means `<=`). Needs no registry and no Docker, but
-      # does need a real dpkg, which is why it lives in CI rather than only in a local check.
-      - name: Gate version-range self-test
+      # The publish decision. The choice of an upstream release is tested where it lives, in
+      # cookiesncache/docker-workflows. Needs no registry and no Docker.
+      - name: Gate self-test
         run: bash .github/scripts/gate.sh --self-test
 
       - name: Set up Buildx
@@ -42,8 +39,7 @@ jobs:
       # whatever PR happens to be open: Dependabot's #29 (a one-line base bump) went red because
       # :latest had moved to 2026.9.8, which refuses to start with a key that #30 later stripped.
       # Dependabot keys docker PRs by tag, so that one red PR blocked every later base digest
-      # for two weeks. :latest also skips the gate's 3-day cooldown, so it smoke-tested releases
-      # the publish pipeline had not adopted yet.
+      # for two weeks. :latest is also younger than anything the publish pipeline adopts.
       #
       # Early warning of upstream breakage is not lost, only moved: build.yml smoke-tests every
       # candidate before it publishes anything, and caught 2026.9.8 on 2026-10-06 that way. The

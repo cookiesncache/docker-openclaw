@@ -65,8 +65,8 @@ is high-maintenance, so the copy approach is used instead. Consequences:
   state DB is not among them: it uses Node's built-in `node:sqlite`. Ubuntu 26.04 (glibc 2.43 ≥
   Bookworm's 2.36) is forward-compatible. An Alpine/musl base or a different Node major would crash
   the addons on load.
-- Updates track upstream by resolving `:latest` to a digest daily in CI and rebuilding only when it
-  moves. The build is pinned to that digest and records it as both an image label
+- CI picks an upstream release ([Which upstream release](#which-upstream-release)), resolves it to a
+  digest and rebuilds only when that changes. The build is pinned to that digest and records it as both an image label
   (`io.cookiesncache.openclaw.upstream.ref`) and an index annotation, so any published image can be
   traced to the exact artifact it came from. CI refuses to publish an unpinned reference.
 
@@ -154,10 +154,9 @@ The image never runs `apt-get upgrade`, and the monthly `APT_EPOCH` refresh rein
 eight named packages. Base libraries such as libc6 and libpam are therefore refreshed **only**
 through the Dependabot digest bump, which is why a stalled base PR is urgent rather than cosmetic:
 see the comment in `.github/dependabot.yml` for how one red PR freezes the pin. If a Dependabot PR is
-still open after 5 days (3 of soak, up to 1 of schedule lag, 1 spare), `dependabot-stale.yml` opens an
-issue about it. The soak and the alert are shared workflows from
-[docker-workflows](https://github.com/cookiesncache/docker-workflows); only their settings and
-schedules are in this repo.
+still open after its wait, `dependabot-stale.yml` opens an issue about it. The wait and the alert are
+shared workflows from [docker-workflows](https://github.com/cookiesncache/docker-workflows), which also
+sets how long they are; only the image name and the schedules are in this repo.
 
 ## The publish gate
 
@@ -180,29 +179,20 @@ republishes. That is the correct failure mode — no published image means nothi
 The logic lives in `.github/scripts/gate.sh`, not inline in the workflow, and that placement is
 load-bearing: `build.yml` **is** one of the hashed inputs, so while the gate lived inside it every
 edit to the gate moved the fingerprint and published an image to every install just to test a
-decision. `gate.sh` chooses *which* image to build; it is not *in* the image, so it is correctly
-outside the input set.
+decision. `gate.sh` is not *in* the image, so it is correctly outside the input set.
 
-### Which upstream, not whether to build
+### Two questions, two switches
 
-The gate answers two independent questions, and they need two independent override flags —
-collapsing them into a single `FORCE` was the original bug.
+*Which* upstream release to build on and *whether* to publish are independent, so a manual run has one
+switch for each. Collapsing them into a single `FORCE` was the original bug.
 
-| Flag | Bypasses | Means |
+| Switch | Read by | Means |
 |---|---|---|
-| `FORCE_PUBLISH` | the fingerprint gate | "rebuild even though nothing changed" |
-| `FORCE_ADOPT` | the age gate | "take the new upstream even if it is young" |
+| `force` | `gate.sh` | "rebuild even though nothing changed" |
+| `adopt` | `upstream-release` in docker-workflows | "take upstream's `:latest` as it is now, without a wait" |
 
-| Trigger | `FORCE_PUBLISH` | `FORCE_ADOPT` |
-|---|---|---|
-| `workflow_dispatch` with `force` | yes | no |
-| `workflow_dispatch` with `adopt` | no | yes |
-| `schedule`, monthly package refresh | see below | no |
-| advisory match (below) | no | yes |
-| anything else | no | no |
-
-Repo-only changes are never blocked by upstream's clock: a fix under `root/` moves the fingerprint
-and publishes immediately, built against the previously published upstream digest.
+Repo-only changes are never held up by upstream's clock: a fix under `root/` moves the fingerprint and
+publishes immediately, built on the upstream release that is due anyway.
 
 ### Refreshing the apt packages, monthly and deterministically
 
@@ -238,187 +228,39 @@ regression. And a month in which Ubuntu shipped nothing for these ten packages s
 new digest, because re-running apt is never byte-identical (dpkg mtimes, `ld.so.cache`). Twelve
 such updates a year is already accepted by the tagging policy below.
 
-A candidate younger than three days is not adopted; `UP_BUILD` stays at the published digest and the
-fingerprint therefore does not move, so a quiet day still publishes nothing.
+### Which upstream release
 
-**The age comes from GitHub's release record, not from the image.** `created` in the image config is
-written by whoever built the image, so in the one scenario the cooldown defends against — a
-compromised upstream build pipeline — an attacker could zero or backdate it and skip the wait. That
-is not a privilege escalation (they already control the payload) but it is worse in a subtler way:
-it removes the delay that exists precisely so somebody else has time to notice. The gate therefore
-reads `published_at` from `GET /repos/openclaw/openclaw/releases/tags/{tag}`.
+Decided by [`upstream-release`](https://github.com/cookiesncache/docker-workflows/tree/main/upstream-release)
+in docker-workflows, in a job that runs before the build. It takes the newest stable release that has
+been public for the shared wait, is not newer than what upstream's `:latest` carries, and outranks what
+we ship. The header of `pick.sh` there explains each rule and what turns a run red; its tests cover them.
 
-Three measurements shaped this, all 2026-08-23:
+It used to be decided in this repository's `gate.sh`, which asked only whether the release behind
+`:latest` was old enough. OpenClaw releases more often than the wait is long, so the answer was nearly
+always no, every run stayed green, and the image fell weeks behind.
 
-- GHCR's own push record would be the ideal source, but
-  `/orgs/openclaw/packages/container/openclaw/versions` returns **401** unauthenticated and wants a
-  token with `read:packages` for another organisation — i.e. a long-lived PAT in a repository that
-  publishes container images. That is a worse trade than the problem it solves. The releases
-  endpoint needs no token at all.
-- **Release tags carry a `v` prefix that image labels do not.** `.../releases/tags/2026.7.1-2` is a
-  404; `v2026.7.1-2` is a 200. A naive exact-match join would fail *every* run, and since a failed
-  age lookup is now a red run, that would have turned the alarm into noise on day one.
-- **`-N` re-pushes have their own releases.** `v2026.7.1-1` and `v2026.7.1-2` were published
-  2026-08-04, three weeks after `v2026.7.1` (2026-07-13) — they do *not* inherit the base release's
-  date. Keying off the release therefore does not shorten a re-push's soak time, which is what the
-  change was originally expected to cost.
+Facts about upstream that the rules rest on, for when one of them stops being true:
 
-In the healthy case this moves nothing: the live `:latest` reported `created` 2026-08-04T00:45:59Z
-against a release `published_at` of 2026-08-04T00:41:25Z, four and a half minutes apart. It moves
-who is allowed to say it.
-
-**The candidate must also outrank what we ship** (`version_newer`, dpkg not semver). The version
-label lives in the same config blob as `created`, so sourcing the date from GitHub alone would only
-stop an attacker *inventing* a timestamp — they could still *borrow* a real one by labelling the
-image `2026.6.6`, whose genuine `published_at` is months old. Requiring the candidate to outrank the
-shipping version forces them to name a release at least as new as ours, whose real publish date is
-recent, so the cooldown still bites. Accepted cost: if upstream ever retags `:latest` to a
-lower-numbered backport this holds until a higher release appears. Such releases exist — v2026.6.33
-and v2026.6.34 were published 2026-08-08, *after* v2026.7.1-2 on 2026-08-04 — but `:latest` has
-never moved to one, and the manual `adopt` dispatch is the escape hatch.
-
-**There is deliberately no "published upstream is older than N days" escape hatch**, although one
-was drafted. It measures the upstream *release's* age rather than how long we have been holding, so
-once the shipped digest ages past N — which is the normal state between releases; the digest in
-production while this was written was 18.8 days old — the clause stops applying and every new
-candidate is adopted at age zero. That inverts the feature in exactly the steady state it exists
-for. The escape hatches are the advisory check and a manual `adopt` dispatch instead. In exchange
-the hold is unbounded in theory, which is why **every hold is logged with the candidate's age**: a
-persistent hold has to be visible, because nothing bounds it automatically.
-
-Failure directions are separated deliberately, and the split is now three ways rather than two.
-
-A registry error reading the candidate's config fails **closed** (hold, warn, exit 0 — retry
-tomorrow; the cost is one day, which is what the feature is for). Before holding, the published
-digest is probed for existence: if upstream has garbage-collected it, holding would build `FROM` a
-digest that no longer exists, so the candidate is adopted instead.
-
-But anything that leaves the gate unable to establish a *trustworthy age* — no usable version label,
-a candidate that does not outrank what we ship, an unreachable releases API, or a version with no
-matching release — **holds and exits non-zero**. There is no fall-back to `created` in those
-branches, and that omission is the point: falling back to the field this design exists to distrust,
-in the exact case where the trustworthy source is missing, would defeat it. The old fail-**open** on
-a missing `created` is gone because `created` is no longer read at all.
-
-A2 is accepted risk, so there is no issue-notification channel — which makes a red run the only
-signal that reaches anyone, and a good one: GitHub emails on workflow failure by default, and the
-job is idempotent and runs daily, so a failed run costs at most one day. That only holds while
-failures stay rare, so failure is reserved for "I could not make this decision safely" and is never
-spent on an input that merely *accelerates* adoption. The advisory lookup keeps its warn-and-continue
-behaviour for exactly that reason: losing it falls back to the cooldown you would have had anyway.
-
-The hold is deliberately unbounded. Capping it would need a consecutive-failure counter, and there
-is nowhere to keep one — a hold publishes nothing, so no annotation records it, and the alternatives
-(the Actions cache, a repo variable) either add their own failure mode or need permissions this
-workflow will not take.
-
-**The age lookup is lazy, and the log now says so.** `release_published_at` is called only on the
-branch that actually has a soak decision to make. The `adopt (unchanged)` short-circuit fires first
-whenever the candidate digest equals the published one — the normal state between upstream releases
-— and on that path there is no new artifact to age, so no request is made. `CAND_AGE` and
-`CAND_PUBLISHED` therefore stay empty, which is correct and not a failure.
-
-This was originally reported as a broken lookup, and the log line was why: it rendered the empty
-values through `${…:-unknown}` and printed `released unknown, age unknownd` — a literal string where
-a number belongs — which is indistinguishable from a failing API call. Three consecutive green runs
-were investigated on that basis before the lookup was confirmed healthy (`v2026.7.1-1` returns
-**200** anonymously with `published_at: 2026-08-04T00:41:25Z`). The clause now reports which of the
-three things happened: `released <ts>, age <n>d` when the lookup resolved, `age lookup failed` when
-it ran and did not (always alongside the `FAIL_REASON` naming which failure it was), and `age not
-checked` when it was never attempted. `unknown` was never reachable by the numeric comparison —
-`age_days` returns a decimal string or empty, and the `-lt` is guarded by a `-z` test — so this was
-only ever a reporting defect, but it cost a real investigation.
-
-### Adopting early when an advisory says to
-
-The cooldown must not delay a disclosed vulnerability fix, and must not depend on anyone noticing
-one. Each run reads `GET /repos/openclaw/openclaw/security-advisories?state=published` and sets
-`FORCE_ADOPT` when the version **currently shipping** is inside a vulnerable range and the candidate
-is outside it. The question is whether *we* are exposed, not whether an advisory exists.
-
-Things that were not obvious and cost time to establish:
-
-- **Compare with `dpkg --compare-versions`, not semver.** Advisory ranges carry the build suffix —
-  `GHSA-3cvx-236h-m9fj` really reads `<= 2026.2.19-2`. semver treats `-2` as a *prerelease* and
-  orders it **before** `2026.2.19`; dpkg treats it as revision 2 and orders it **after**. The
-  advisory author means "every build through `-2`", which is dpkg's reading.
-- **Never hand the npm operator to dpkg.** dpkg's `<` and `>` are obsolete aliases for `<=` and
-  `>=`. The live feed contains `>= 2026.5.20, < 2026.6.9`, so a pass-through would make `2026.6.9`
-  — the fixed release — test as still vulnerable, and force-adopt in the *unsafe* direction.
-- **Filter on the package name.** `@openclaw/feishu`, `@openclaw/msteams` and `@openclaw/qqbot`
-  advisories share the feed with near-identical ranges. Without the filter a plugin advisory would
-  force-adopt an unvetted gateway release — the precise false positive the cooldown prevents. Those
-  plugins are not even in this image; they install at runtime into `/config/.openclaw/npm`. Matched
-  case-insensitively, because some advisories are filed against `Openclaw`/`OpenClaw`.
-- **Ranges are not uniformly formatted.** Eight live entries omit the space after the operator
-  (`<=2026.5.5`), and a naive `${part%% *}` split also dies on the leading space that an
-  `IFS=','` split leaves on every comparator after the first. Both shapes are handled, and both are
-  covered by `gate.sh --self-test`, which runs on every PR against a real `dpkg`.
-- **Compare both the full and the base version.** The image label carries the build suffix
-  (`2026.7.1-1`) while advisory ranges are usually bare, so `2026.6.6-1` would sort *outside*
-  `<= 2026.6.6` under dpkg. Exposure is checked against both forms.
-
-Everything here fails closed on adoption and never fails the job: an API error, an unparseable
-range, or a missing version annotation all fall back to the normal cooldown, which is the wait you
-would have had anyway.
-
-**Stated limitation.** This catches vulnerabilities OpenClaw publishes as repository security
-advisories. A fix shipped quietly inside a release with no GHSA gets the normal cooldown. Matching
-release-note text for `CVE-|GHSA-|security` would widen coverage, but a false positive there means
-adopting an unvetted release — exactly what the gate exists to prevent — so advisory-only is the
-defensible default. The feed is also read newest-first, and only as far back as `ADV_MAX_PAGES`
-requests of 100 entries reach — measured 2026-08-23, three requests cover roughly three months.
-That is sufficient only because an advisory affecting the version we are *currently* shipping is by
-definition newly published and therefore at the top of it.
-
-That endpoint is cursor-paginated, following the `after` cursor in the `Link` response header; it
-ignores a `page` parameter rather than rejecting one. Until 2026-08 this code passed `page`, so all
-three requests returned the *same* newest 100 advisories — one month of history, not three, and two
-of every three requests wasted. The window figure quoted here before was right by coincidence and
-the mechanism it named was not, which is why the cap is now described in requests.
-
-Worth doing once, outside CI: watch the OpenClaw repository's security advisories in GitHub's UI so
-a human gets an email too. The pipeline must not depend on it.
+- **Release tags carry a `v` that image tags and labels do not.** `v2026.7.1` and `2026.7.1`.
+- **Every stable release has an image tagged with its version**, whose
+  `org.opencontainers.image.version` label says the same. Compared for the releases of November and
+  December 2026: the tag still had the digest that `:latest` had on the day. Upstream does not push over
+  old tags, so a tag that was rebuilt is a warning sign. The one exception found is a git tag without an
+  image, `v2026.12.6-1`.
+- **The release page can appear hours after the image.** Until then the release cannot be chosen.
+- **Builds of one release** (`2026.7.1-1`, `2026.7.1-2`) have releases of their own.
+- **Older lines still get releases**, out of version order, and `:latest` does not move to them.
+- **Not every release is promoted**: `:latest` never moved to `2026.7.1-2`. Taking such a release would
+  need a change to the rules; `adopt` only takes what `:latest` points to.
+- **Security advisories** are read from upstream's repository. Its feed mixes the application with the
+  `@openclaw/*` plugins, and only advisories for `openclaw` itself count. A fix that upstream ships
+  without an advisory waits like any other release. Watching the repository's advisories in GitHub's UI
+  gets a person an email as well.
+- **No signed build record.** With one, the age of the exact image could be proven, and the remaining gap
+  that `pick.sh` describes could be closed.
 
 **Fallback** if the copied native module ever fails to load: rebuild from source on the base image, or
 `npm rebuild` the offending module against the installed Node.
-
-### Upstream tag drift
-
-`:latest` moving is upstream's decision, and watching it means the gate cannot, from the digest
-alone, distinguish *"upstream has published nothing new"* from *"upstream published something new
-and did not move the tag"*. Both present as a matching fingerprint and a silent green run.
-
-The second case is not hypothetical. Measured 2026-08-27:
-
-| tag | digest |
-| --- | --- |
-| `latest` | `sha256:2f5ce88…` |
-| `2026.7.1-1` | `sha256:2f5ce88…` |
-| `2026.7.1-2` | `sha256:8789721d…` |
-| `2026.6.34` | `sha256:47d342ba…` |
-
-`2026.7.1-2` is a **distinct image**, published 2026-08-04, and `:latest` has never moved to it — so
-this image sat on `2026.7.1-1` for 23 days with nothing in the logs suggesting anything else was
-available. It is a non-security fix (npm plugin singleton-array metadata, upstream #108336) and no
-published advisory reaches what we ship — the newest cap at `<= 2026.6.6` — so nothing was at risk.
-The invisibility was the defect, not the delay.
-
-`latest_stable_version` therefore reads the releases feed on `adopt (unchanged)` runs only and warns
-when a higher non-prerelease release exists than the one `:latest` resolves to. Specifics worth
-keeping:
-
-- **It warns; it never holds and never fails the job.** Drift changes no decision — the build still
-  consumes whatever `:latest` resolves to — and a red run is never spent on a condition with a safe
-  fallback. Taking an unpromoted release stays a deliberate `adopt` dispatch.
-- **Ranked by `version_newer`, not by date.** Upstream's maintenance lines publish out of version
-  order: v2026.6.34 landed 2026-08-08, *after* v2026.7.1-2 on 2026-08-04. "Newest by date" would
-  warn every day about a backport we deliberately outrank; ranking by version makes that silent.
-- **Prereleases and drafts are dropped.** Upstream ships betas continuously (2026.8.1-beta.2/.3),
-  and a daily warning about one is exactly the routine noise that makes a signal worthless.
-- **Bounded to one page** (100 releases, roughly a year at upstream's cadence). This only reports,
-  and a drift that falls off that window is not one a warning was going to rescue.
-- It costs one request, on no-op runs only, and self-clears the moment upstream promotes the tag.
 
 ### Scheduled-workflow expiry (accepted risk, no machinery)
 

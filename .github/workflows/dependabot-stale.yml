@@ -2,7 +2,7 @@ name: dependabot-stale
 
 on:
   schedule:
-    # Daily, after dependabot-auto-merge's 13:30.
+    # After dependabot-auto-merge.
     - cron: '10 15 * * *'
   workflow_dispatch:
 
@@ -14,5 +14,3 @@ jobs:
       issues: write
       pull-requests: read
     uses: cookiesncache/docker-workflows/.github/workflows/dependabot-stale.yml@main
-    with:
-      stale-days: 5
