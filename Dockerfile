@@ -17,7 +17,7 @@ FROM ${UPSTREAM_REF} AS upstream
 # base cannot move under us; Dependabot's docker ecosystem proposes bumps as a one-line PR.
 # It MUST stay the multi-arch INDEX digest, not a platform manifest (NOTES.md "Build
 # strategy"); `docker buildx imagetools inspect <tag>` prints the index digest first.
-FROM ghcr.io/linuxserver/baseimage-ubuntu:resolute@sha256:18482e8b0c807b3fbcf43194be124d1d08da1b02f5997c68f81fad30e77668e7
+FROM ghcr.io/linuxserver/baseimage-ubuntu:resolute@sha256:6a32937b912aff97b0949e240cb3b727b56000ad0ce06d426708f20852cbbb8b
 
 # HOME=/config so OpenClaw's $HOME-relative ~/.openclaw lands on the persistent volume.
 # LSIO_FIRST_PARTY=false: this is a custom/unofficial image on the LSIO base, so the base
