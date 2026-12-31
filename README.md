@@ -285,6 +285,10 @@ Dockerfile and `root/` tree. A day where nothing moved produces no push, so your
 see an update prompt for an image that is byte-identical apart from a build timestamp. On Unraid,
 enable **CA Auto Update Applications** to pull new images automatically.
 
+A new OpenClaw release is not taken on the day it comes out. It waits first, so that a bad one can be
+noticed and withdrawn. [docker-workflows](https://github.com/cookiesncache/docker-workflows#the-wait)
+says for how long. A release that fixes a published security advisory does not wait.
+
 Every published image is boot-tested first — the gateway has to reach `/healthz` and open its state
 database before the push happens.
 

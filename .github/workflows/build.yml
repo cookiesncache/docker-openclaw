@@ -19,7 +19,7 @@ on:
         type: boolean
         default: false
       adopt:
-        description: 'Adopt the current upstream :latest even if it is younger than the cooldown'
+        description: 'Adopt the current upstream :latest without waiting'
         type: boolean
         default: false
   schedule:
@@ -35,10 +35,35 @@ on:
 
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/openclaw
-  UPSTREAM: ghcr.io/openclaw/openclaw:latest
 
 jobs:
+  # WHICH upstream release to build on: the newest one that has waited long enough, or the one we already
+  # ship. How long that is, and every exception, is decided in cookiesncache/docker-workflows, which is
+  # followed on main on purpose: a change there is one PR for every image repository. When it cannot
+  # decide safely this job fails and nothing is built.
+  #
+  # A job of its own, so that it runs without the registry credential of the build job.
+  upstream:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.pick.outputs.digest }}
+      shipped-digest: ${{ steps.pick.outputs.shipped-digest }}
+    steps:
+      - name: Pick the upstream release
+        id: pick
+        uses: cookiesncache/docker-workflows/upstream-release@main
+        with:
+          image: ghcr.io/openclaw/openclaw
+          releases-repo: openclaw/openclaw
+          advisory-package: openclaw
+          shipped-image: ${{ env.IMAGE }}:latest
+          digest-annotation: io.cookiesncache.openclaw.upstream.digest
+          adopt: ${{ inputs.adopt || false }}
+
   build:
+    needs: upstream
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -58,15 +83,9 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # ---------------------------------------------------------------------
-      # Two decisions, made together in .github/scripts/gate.sh:
-      #
-      #   1. WHICH upstream digest to build against. A release pushed minutes ago is not
-      #      adopted; the previously published digest keeps shipping until the candidate is
-      #      past a short cooldown. Overridden by a published security advisory that affects
-      #      the version we ship, or by a manual `adopt` dispatch.
-      #   2. WHETHER to publish at all, by comparing a fingerprint of the build inputs against
-      #      the one annotated on the published index - one registry read, no external state,
-      #      and no way to drift from what actually shipped.
+      # WHETHER to publish at all: .github/scripts/gate.sh compares a fingerprint of the build
+      # inputs against the one annotated on the published index - one registry read, no external
+      # state, and no way to drift from what actually shipped.
       #
       # The repo side of the fingerprint hashes the *content* of the build inputs (Dockerfile,
       # root/, .dockerignore, and this workflow) rather than $GITHUB_SHA. A docs-only commit
@@ -74,23 +93,16 @@ jobs:
       # scheduled run republish an image differing only in BUILD_DATE, which every Unraid
       # install would see as a phantom update.
       #
-      # gate.sh is deliberately NOT in that input set: it chooses which image to build, it is
-      # not in the image. Keeping it out means iterating on gate logic does not publish to
-      # every install just to test a decision.
+      # gate.sh is deliberately NOT in that input set: it is not in the image. Keeping it out
+      # means iterating on gate logic does not publish to every install just to test a decision.
       # ---------------------------------------------------------------------
-      - name: Decide what to build and whether to publish
+      - name: Decide whether to publish
         id: gate
         env:
           EVENT_NAME: ${{ github.event_name }}
           IN_FORCE: ${{ inputs.force }}
-          IN_ADOPT: ${{ inputs.adopt }}
-          # Rate-limit courtesy for the release-date and advisory lookups. Both endpoints serve
-          # another repository's public data unauthenticated (measured), and the script falls back
-          # to that, so no extra permission scope is required. The token matters because the
-          # unauthenticated limit is 60/hour PER IP and Actions runners share egress addresses -
-          # and the gate now FAILS when it cannot establish a release date, so a rate-limit error
-          # would be a red run rather than a shrug.
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_DIGEST: ${{ needs.upstream.outputs.digest }}
+          SHIPPED_DIGEST: ${{ needs.upstream.outputs.shipped-digest }}
         run: bash .github/scripts/gate.sh
 
       - name: Metadata + upstream version
@@ -182,7 +194,11 @@ jobs:
 
       - name: Smoke test the built image
         if: steps.gate.outputs.publish == 'true'
-        run: bash .github/scripts/smoke.sh openclaw:smoke
+        env:
+          # Empty before the first publish. Otherwise the test includes the upgrade that every install
+          # is about to make: from the published image to this one.
+          PREVIOUS: ${{ needs.upstream.outputs.shipped-digest && format('{0}:latest', env.IMAGE) }}
+        run: bash .github/scripts/smoke.sh openclaw:smoke "$PREVIOUS"
 
       - name: Build and push
         if: steps.gate.outputs.publish == 'true'

@@ -2,7 +2,7 @@ name: dependabot-auto-merge
 
 on:
   pull_request:
-  # Daily: releases base-image updates once they have soaked.
+  # Releases base-image updates once they have waited.
   schedule:
     - cron: '30 13 * * *'
   workflow_dispatch:
@@ -16,5 +16,4 @@ jobs:
       pull-requests: write
     uses: cookiesncache/docker-workflows/.github/workflows/dependabot-auto-merge.yml@main
     with:
-      docker-soak-days: 3
       docker-soak-image: linuxserver/baseimage-ubuntu
